@@ -1,4 +1,7 @@
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_imports, unused_variables))]
+#![cfg_attr(
+    target_os = "linux",
+    allow(dead_code, unused_imports, unused_variables)
+)]
 //! Dictation coordinator.
 //!
 //! Mirrors the Swift `DictationCoordinator` state machine. Single owner of
@@ -17,6 +20,8 @@ use parking_lot::Mutex;
 use tauri::{async_runtime, AppHandle, Emitter, Manager};
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+use crate::asr::apple_speech::{self, AppleSpeechLocalAsr};
 #[cfg(target_os = "windows")]
 use crate::asr::local::{
     foundry, sherpa, FoundryLocalRuntime, FoundryLocalWhisperAsr, SherpaOnnxAsr, SherpaOnnxRuntime,
@@ -151,6 +156,9 @@ enum ActiveAsr {
     /// 本地 Qwen3-ASR；只在 macOS + 模型已下载时可达。
     #[cfg(target_os = "macos")]
     Local(Arc<crate::asr::local::LocalQwenAsr>),
+    /// Apple Speech on-device recognition; macOS system model, no downloaded OpenLess model.
+    #[cfg(target_os = "macos")]
+    AppleSpeechLocal(Arc<AppleSpeechLocalAsr>),
 }
 
 fn asr_transcribe_uses_global_timeout(asr: &ActiveAsr) -> bool {
@@ -1761,7 +1769,10 @@ fn sync_custom_dictation_to_plugin(inner: &Arc<Inner>) {
         return;
     }
     match crate::linux_fcitx::set_custom_dictation_trigger(&key_string) {
-        Ok(()) => log::info!("[fcitx] Synced custom dictation trigger '{}' to plugin", key_string),
+        Ok(()) => log::info!(
+            "[fcitx] Synced custom dictation trigger '{}' to plugin",
+            key_string
+        ),
         Err(e) => log::warn!("[fcitx] Failed to sync custom dictation trigger: {e}"),
     }
 }
@@ -2320,6 +2331,17 @@ fn ensure_asr_credentials() -> Result<(), String> {
         }
     }
 
+    if crate::asr::apple_speech::is_apple_speech_local(&active_asr) {
+        #[cfg(not(target_os = "macos"))]
+        {
+            return Err("Apple Speech 本机识别当前仅支持 macOS".to_string());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            return Ok(());
+        }
+    }
+
     if is_whisper_compatible_provider(&active_asr) || is_bailian_provider(&active_asr) {
         let api_key = CredentialsVault::get(CredentialAccount::AsrApiKey)
             .ok()
@@ -2343,6 +2365,12 @@ fn ensure_asr_credentials() -> Result<(), String> {
 fn is_keyless_local_asr_provider(id: &str) -> bool {
     if crate::asr::local::is_local_qwen3(id) {
         return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if crate::asr::apple_speech::is_apple_speech_local(id) {
+            return true;
+        }
     }
     #[cfg(target_os = "windows")]
     {
@@ -2476,6 +2504,55 @@ async fn build_local_qwen3(
         .await
         .map_err(|e| anyhow::anyhow!("spawn_blocking join failed: {e:#}"))??;
     Ok(Arc::new(crate::asr::local::LocalQwenAsr::new(app, engine)))
+}
+
+#[cfg(target_os = "macos")]
+fn build_apple_speech_local(inner: &Arc<Inner>) -> anyhow::Result<Arc<AppleSpeechLocalAsr>> {
+    let status = crate::permissions::check_speech_recognition();
+    if !matches!(status, crate::permissions::PermissionStatus::Granted) {
+        let requested = crate::permissions::request_speech_recognition();
+        if !matches!(requested, crate::permissions::PermissionStatus::Granted) {
+            anyhow::bail!("需要语音识别权限，当前状态: {requested:?}");
+        }
+    }
+    let prefs = inner.prefs.get();
+    let locale = apple_speech_locale_from_preferences(&prefs);
+    let app = inner
+        .app
+        .lock()
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("AppHandle 未绑定"))?;
+    AppleSpeechLocalAsr::new(app, locale).map(Arc::new)
+}
+
+#[cfg(target_os = "macos")]
+fn apple_speech_locale_from_preferences(prefs: &crate::types::UserPreferences) -> Option<String> {
+    let by_output = match prefs.output_language_preference {
+        OutputLanguagePreference::ZhCn => Some("zh-CN"),
+        OutputLanguagePreference::ZhTw => Some("zh-TW"),
+        OutputLanguagePreference::En => Some("en-US"),
+        OutputLanguagePreference::Ja => Some("ja-JP"),
+        OutputLanguagePreference::Ko => Some("ko-KR"),
+        OutputLanguagePreference::Auto => None,
+    };
+    if let Some(locale) = by_output {
+        return Some(locale.to_string());
+    }
+
+    let joined = prefs.working_languages.join(" ").to_lowercase();
+    if joined.contains("简体") || joined.contains("zh-cn") || joined.contains("chinese") {
+        Some("zh-CN".to_string())
+    } else if joined.contains("繁") || joined.contains("zh-tw") || joined.contains("traditional") {
+        Some("zh-TW".to_string())
+    } else if joined.contains("english") || joined.contains("en-") {
+        Some("en-US".to_string())
+    } else if joined.contains("日本") || joined.contains("ja") {
+        Some("ja-JP".to_string())
+    } else if joined.contains("한국") || joined.contains("ko") {
+        Some("ko-KR".to_string())
+    } else {
+        None
+    }
 }
 
 /// `whisper` 是 OpenAI 原生；`siliconflow` / `zhipu` / `groq` 都暴露
@@ -2639,6 +2716,15 @@ async fn build_qa_asr_start(inner: &Arc<Inner>, active_asr: &str) -> Result<QaAs
         .map_err(|e| format!("sherpa-onnx init failed: {e}"))?;
         let local = Arc::new(local);
         let active = ActiveAsr::SherpaOnnxLocal(Arc::clone(&local));
+        let consumer: Arc<dyn crate::recorder::AudioConsumer> = local;
+        return Ok(QaAsrStart::Ready { active, consumer });
+    }
+
+    #[cfg(target_os = "macos")]
+    if apple_speech::is_apple_speech_local(active_asr) {
+        let local = build_apple_speech_local(inner)
+            .map_err(|e| format!("Apple Speech local ASR init failed: {e}"))?;
+        let active = ActiveAsr::AppleSpeechLocal(Arc::clone(&local));
         let consumer: Arc<dyn crate::recorder::AudioConsumer> = local;
         return Ok(QaAsrStart::Ready { active, consumer });
     }
@@ -3370,6 +3456,41 @@ async fn end_qa_session(inner: &Arc<Inner>) -> Result<(), String> {
             }
         }
         #[cfg(target_os = "macos")]
+        ActiveAsr::AppleSpeechLocal(local) => {
+            debug_assert!(uses_global_timeout);
+            let audio_secs = (local.buffer_duration_ms() as f64) / 1000.0;
+            let timeout_duration = local_qwen_transcribe_timeout(audio_secs);
+            log::info!(
+                "[coord] QA Apple Speech local transcribe: audio={:.2}s timeout={}s",
+                audio_secs,
+                timeout_duration.as_secs()
+            );
+            let result = tokio::time::timeout(timeout_duration, local.transcribe()).await;
+            match result {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    if inner.qa_state.lock().cancelled {
+                        log::info!(
+                            "[coord] QA Apple Speech local transcribe cancelled — discarding transcript"
+                        );
+                        finish_qa_idle_silently(inner);
+                        return Ok(());
+                    }
+                    log::error!("[coord] QA Apple Speech local transcribe failed: {e:#}");
+                    finish_qa_with_error(inner, format!("本机识别失败: {e}"));
+                    return Err(e.to_string());
+                }
+                Err(_) => {
+                    log::error!(
+                        "[coord] QA Apple Speech local transcribe timeout after {}s",
+                        timeout_duration.as_secs()
+                    );
+                    finish_qa_with_error(inner, "本机识别超时".to_string());
+                    return Err("apple speech local transcribe timeout".to_string());
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
         ActiveAsr::Local(local) => {
             debug_assert!(uses_global_timeout);
             let audio_secs = (local.buffer_duration_ms() as f64) / 1000.0;
@@ -3879,6 +4000,14 @@ mod tests {
 
     #[test]
     fn windows_local_providers_are_keyless_and_not_whisper_compatible() {
+        #[cfg(target_os = "macos")]
+        assert!(is_keyless_local_asr_provider(
+            crate::asr::apple_speech::PROVIDER_ID
+        ));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!is_keyless_local_asr_provider(
+            crate::asr::apple_speech::PROVIDER_ID
+        ));
         #[cfg(target_os = "windows")]
         assert!(is_keyless_local_asr_provider(
             crate::asr::local::foundry::PROVIDER_ID
@@ -3900,6 +4029,9 @@ mod tests {
         ));
         assert!(!is_whisper_compatible_provider(
             crate::asr::local::sherpa::PROVIDER_ID
+        ));
+        assert!(!is_whisper_compatible_provider(
+            crate::asr::apple_speech::PROVIDER_ID
         ));
     }
 
@@ -5013,7 +5145,9 @@ fn emit_capsule(
                     std::thread::spawn(move || {
                         let current = LAST_AUX.lock().unwrap().clone();
                         if current.as_deref() != Some(&text) {
-                            log::info!("[capsule] set_aux_down skipped: state changed to {current:?}");
+                            log::info!(
+                                "[capsule] set_aux_down skipped: state changed to {current:?}"
+                            );
                             return;
                         }
                         if let Err(e) = crate::linux_fcitx::set_aux_down(&text) {
@@ -5021,7 +5155,10 @@ fn emit_capsule(
                         }
                     });
                     // 终态（Done/Cancelled/Error）3 秒后自动清除，避免一直跟随焦点。
-                    if matches!(state, CapsuleState::Done | CapsuleState::Cancelled | CapsuleState::Error) {
+                    if matches!(
+                        state,
+                        CapsuleState::Done | CapsuleState::Cancelled | CapsuleState::Error
+                    ) {
                         let text = t.to_string();
                         std::thread::spawn(move || {
                             std::thread::sleep(std::time::Duration::from_secs(3));
@@ -5044,12 +5181,16 @@ fn emit_capsule(
                     std::thread::spawn(move || {
                         let latest_gen = RETRY_GEN.load(std::sync::atomic::Ordering::SeqCst);
                         if latest_gen > gen + 1 {
-                            log::info!("[capsule] clear_aux_down skipped: gen {gen}, latest {latest_gen}");
+                            log::info!(
+                                "[capsule] clear_aux_down skipped: gen {gen}, latest {latest_gen}"
+                            );
                             return;
                         }
                         let current = LAST_AUX.lock().unwrap().clone();
                         if current.is_some() {
-                            log::info!("[capsule] clear_aux_down skipped: state changed to {current:?}");
+                            log::info!(
+                                "[capsule] clear_aux_down skipped: state changed to {current:?}"
+                            );
                             return;
                         }
                         if let Err(e) = crate::linux_fcitx::clear_aux_down() {
@@ -5084,44 +5225,43 @@ fn emit_capsule(
         }
         #[cfg(not(target_os = "linux"))]
         {
-
-        // 三平台统一：Done / Cancelled / Error 状态保留 ~1.5s toast
-        // （schedule_capsule_idle 之后会回 Idle 隐藏）。
-        // Windows 上 linger 的真实问题（截图选中 / 死区 / 拖拽卡顿）由 #140 加的
-        // `hide_capsule_window_if_present()` Win32 hard-hide 在 visible=false 分支
-        // 处理，不依赖把 Done/Cancelled/Error 打成 invisible。详见 PR #140 评论。
-        maybe_position_capsule_bottom_center(&inner_for_main, &window, translation);
-        if show_capsule && visible {
-            // 用户报"看不到胶囊"时第一时间能在 log 里确认：胶囊路径有跑、show_capsule
-            // 开关是 true、当前进入 visible 帧 —— 排除 prefs 没存住 / emit_capsule 没触
-            // 发 / state 一直 Idle 这几类常见 root cause。issue #470。
-            if !CAPSULE_FIRST_SHOW_LOGGED.swap(true, Ordering::SeqCst) {
-                log::info!(
+            // 三平台统一：Done / Cancelled / Error 状态保留 ~1.5s toast
+            // （schedule_capsule_idle 之后会回 Idle 隐藏）。
+            // Windows 上 linger 的真实问题（截图选中 / 死区 / 拖拽卡顿）由 #140 加的
+            // `hide_capsule_window_if_present()` Win32 hard-hide 在 visible=false 分支
+            // 处理，不依赖把 Done/Cancelled/Error 打成 invisible。详见 PR #140 评论。
+            maybe_position_capsule_bottom_center(&inner_for_main, &window, translation);
+            if show_capsule && visible {
+                // 用户报"看不到胶囊"时第一时间能在 log 里确认：胶囊路径有跑、show_capsule
+                // 开关是 true、当前进入 visible 帧 —— 排除 prefs 没存住 / emit_capsule 没触
+                // 发 / state 一直 Idle 这几类常见 root cause。issue #470。
+                if !CAPSULE_FIRST_SHOW_LOGGED.swap(true, Ordering::SeqCst) {
+                    log::info!(
                     "[capsule] first show this session: show_capsule=true visible=true state={}",
                     capsule_state_log_name(state)
                 );
-            }
-            show_capsule_window_for_recording(&app_for_main, &window);
-            // macOS/Windows 优先走 no-activate show，避免录音胶囊抢走当前工作 app 焦点。
-            // 若 fallback 到 show()，OpenLess 已是前台 app 时再把 key window 还给 main。
-            #[cfg(target_os = "macos")]
-            crate::restore_main_window_key_if_active(&app_for_main);
-        } else {
-            // show_capsule 开关被用户关掉但本次确实想显示（visible=true）的情况：
-            // 一次性 info log，让用户报"胶囊没显示"时能在日志里一眼看到根因 —— 维护者
-            // 不必再让用户"去打开设置确认"。issue #470。
-            if !show_capsule
-                && visible
-                && !CAPSULE_SUPPRESSED_BY_TOGGLE_LOGGED.swap(true, Ordering::SeqCst)
-            {
-                log::info!(
+                }
+                show_capsule_window_for_recording(&app_for_main, &window);
+                // macOS/Windows 优先走 no-activate show，避免录音胶囊抢走当前工作 app 焦点。
+                // 若 fallback 到 show()，OpenLess 已是前台 app 时再把 key window 还给 main。
+                #[cfg(target_os = "macos")]
+                crate::restore_main_window_key_if_active(&app_for_main);
+            } else {
+                // show_capsule 开关被用户关掉但本次确实想显示（visible=true）的情况：
+                // 一次性 info log，让用户报"胶囊没显示"时能在日志里一眼看到根因 —— 维护者
+                // 不必再让用户"去打开设置确认"。issue #470。
+                if !show_capsule
+                    && visible
+                    && !CAPSULE_SUPPRESSED_BY_TOGGLE_LOGGED.swap(true, Ordering::SeqCst)
+                {
+                    log::info!(
                     "[capsule] suppressed by user toggle: show_capsule=false visible=true state={}",
                     capsule_state_log_name(state)
                 );
+                }
+                hide_capsule_window_if_present();
+                let _ = window.hide();
             }
-            hide_capsule_window_if_present();
-            let _ = window.hide();
-        }
         }
     });
 

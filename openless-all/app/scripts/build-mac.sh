@@ -62,6 +62,7 @@ if [ "$INSTALL" = "1" ]; then
   # 不重置就会出现"系统设置里看着已勾选实际不生效"。
   tccutil reset Accessibility com.openless.app 2>/dev/null || true
   tccutil reset Microphone com.openless.app 2>/dev/null || true
+  tccutil reset SpeechRecognition com.openless.app 2>/dev/null || true
   rm -rf /Applications/OpenLess.app
   cp -R "$APP" /Applications/
   xattr -dr com.apple.quarantine /Applications/OpenLess.app 2>/dev/null || true

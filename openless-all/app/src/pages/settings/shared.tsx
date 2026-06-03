@@ -179,6 +179,7 @@ export type AsrPresetId =
     | "zhipu"
     | "groq"
     | "whisper"
+    | "apple-speech-local"
     | "foundry-local-whisper"
     | "sherpa-onnx-local"
     | "local-qwen3"

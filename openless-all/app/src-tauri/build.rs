@@ -5,7 +5,25 @@ fn main() {
     #[cfg(target_os = "macos")]
     build_qwen_asr_macos();
 
+    #[cfg(target_os = "macos")]
+    build_apple_speech_bridge_macos();
+
     tauri_build::build();
+}
+
+#[cfg(target_os = "macos")]
+fn build_apple_speech_bridge_macos() {
+    const SOURCE: &str = "src/asr/apple_speech_bridge.m";
+    println!("cargo:rerun-if-changed={SOURCE}");
+    cc::Build::new()
+        .file(SOURCE)
+        .flag("-fobjc-arc")
+        .compile("openless_apple_speech_bridge");
+
+    println!("cargo:rustc-link-lib=framework=Speech");
+    println!("cargo:rustc-link-lib=framework=AVFoundation");
+    println!("cargo:rustc-link-lib=framework=AVFAudio");
+    println!("cargo:rustc-link-lib=framework=Foundation");
 }
 
 #[cfg(target_os = "windows")]
@@ -24,7 +42,9 @@ int openless_common_controls_v6_manifest_dependency_anchor = 0;
     cc::Build::new()
         .file(&source_path)
         .compile("openless_common_controls_v6_manifest_dependency");
-    println!("cargo:rustc-link-arg=/INCLUDE:openless_common_controls_v6_manifest_dependency_anchor");
+    println!(
+        "cargo:rustc-link-arg=/INCLUDE:openless_common_controls_v6_manifest_dependency_anchor"
+    );
 }
 
 /// 编译 vendored Open-Less/qwen-asr 的 C 源（仅 macOS）。

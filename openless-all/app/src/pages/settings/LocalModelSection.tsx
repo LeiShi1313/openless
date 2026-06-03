@@ -6,7 +6,11 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LocalAsr } from '../LocalAsr';
 import { detectOS } from '../../components/WindowChrome';
-import { setActiveAsrProvider } from '../../lib/ipc';
+import {
+  openSystemSettings,
+  requestSpeechRecognitionPermission,
+  setActiveAsrProvider,
+} from '../../lib/ipc';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { Btn, Card } from '../_atoms';
 import { SettingRow, Toggle, type AsrPresetId } from './shared';
@@ -25,10 +29,11 @@ export function LocalModelSection() {
   const [pendingTarget, setPendingTarget] = useState<AsrPresetId | null>(null);
 
   const activeAsrProvider = (prefs?.activeAsrProvider ?? 'volcengine') as AsrPresetId;
+  const isOnAppleSpeech = activeAsrProvider === 'apple-speech-local';
   const isOnLocalQwen3 = activeAsrProvider === 'local-qwen3';
   const isOnFoundry = activeAsrProvider === 'foundry-local-whisper';
   const isOnSherpaOnnx = activeAsrProvider === 'sherpa-onnx-local';
-  const isOnAnyLocal = isOnLocalQwen3 || isOnFoundry || isOnSherpaOnnx;
+  const isOnAnyLocal = isOnAppleSpeech || isOnLocalQwen3 || isOnFoundry || isOnSherpaOnnx;
 
   const requestEnable = (target: AsrPresetId) => {
     setPendingTarget(target);
@@ -38,6 +43,13 @@ export function LocalModelSection() {
     setBusy(true);
     const seq = ++switchSeqRef.current;
     try {
+      if (target === 'apple-speech-local') {
+        const speechStatus = await requestSpeechRecognitionPermission();
+        if (speechStatus !== 'granted') {
+          await openSystemSettings('speechRecognition');
+          return;
+        }
+      }
       await setActiveAsrProvider(target);
       if (seq !== switchSeqRef.current) return;
       if (prefs) {
@@ -56,7 +68,8 @@ export function LocalModelSection() {
   };
 
   const pendingNameKey =
-    pendingTarget === 'local-qwen3' ? 'asrLocalQwen3'
+    pendingTarget === 'apple-speech-local' ? 'asrAppleSpeechLocal'
+    : pendingTarget === 'local-qwen3' ? 'asrLocalQwen3'
     : pendingTarget === 'foundry-local-whisper' ? 'asrFoundryLocalWhisper'
     : pendingTarget === 'sherpa-onnx-local' ? 'asrSherpaOnnxLocal'
     : null;
@@ -144,6 +157,23 @@ export function LocalModelSection() {
           </div>
         ) : (
           <>
+            {/* Apple Speech 行 —— macOS 系统本机识别，无 OpenLess 模型下载。 */}
+            <div style={{ opacity: isMac ? 1 : 0.45 }}>
+              <SettingRow
+                label={t('settings.providers.presets.asrAppleSpeechLocal')}
+                desc={t('settings.advanced.appleSpeechDesc')}>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
+                  <Toggle
+                    on={isMac && isOnAppleSpeech}
+                    onToggle={isMac && !busy && pendingTarget === null ? (next) => {
+                      if (next) requestEnable('apple-speech-local');
+                      else void performSwitch('volcengine');
+                    } : undefined}
+                  />
+                </div>
+              </SettingRow>
+            </div>
+
             {/* Qwen3 行 —— macOS Toggle 可点切换；Windows 后端是 stub，Toggle 始终 off
                 + 不可点。整行灰显，跟「实验性」标题区对齐。 */}
             <div style={{ opacity: isWin ? 0.45 : 1 }}>
@@ -192,7 +222,7 @@ export function LocalModelSection() {
 
         {/* 「禁用本地 ASR」逃生入口——只在行内 Toggle 关不掉的场景露出（Linux / 跨平台
             异常 profile 同步）。否则平台本机 Toggle 自身就能 off。 */}
-        {isOnAnyLocal && !((isMac && isOnLocalQwen3) || (isWin && (isOnFoundry || isOnSherpaOnnx))) && (
+        {isOnAnyLocal && !((isMac && (isOnAppleSpeech || isOnLocalQwen3)) || (isWin && (isOnFoundry || isOnSherpaOnnx))) && (
           <SettingRow label={t('settings.advanced.disableLocalLabel')}>
             <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
               <Btn

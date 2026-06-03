@@ -536,10 +536,8 @@ async fn resolve_beta_manifest_endpoints() -> Result<Vec<url::Url>, String> {
     let direct = format!(
         "https://github.com/appergb/openless/releases/download/{tag}/latest-{{{{target}}}}-{{{{arch}}}}-beta.json"
     );
-    let mirror_url =
-        url::Url::parse(&mirror).map_err(|e| format!("parse beta mirror url: {e}"))?;
-    let direct_url =
-        url::Url::parse(&direct).map_err(|e| format!("parse beta direct url: {e}"))?;
+    let mirror_url = url::Url::parse(&mirror).map_err(|e| format!("parse beta mirror url: {e}"))?;
+    let direct_url = url::Url::parse(&direct).map_err(|e| format!("parse beta direct url: {e}"))?;
     Ok(vec![mirror_url, direct_url])
 }
 
@@ -677,6 +675,7 @@ fn asr_configured_for_provider(provider: &str, snap: &CredentialsSnapshot) -> bo
     if provider == crate::asr::local::PROVIDER_ID
         || active_foundry_asr_is_supported(provider)
         || active_sherpa_asr_is_supported(provider)
+        || active_apple_speech_asr_is_supported(provider)
     {
         // 本地 ASR 不依赖云端凭据。
         return true;
@@ -803,6 +802,11 @@ pub async fn set_active_asr_provider(
         && !active_sherpa_asr_is_supported(&provider)
     {
         return Err("sherpa-onnx local ASR is only available on Windows".to_string());
+    }
+    if provider == crate::asr::apple_speech::PROVIDER_ID
+        && !active_apple_speech_asr_is_supported(&provider)
+    {
+        return Err("Apple Speech local ASR is only available on macOS".to_string());
     }
     if CredentialsVault::get_active_asr() == provider {
         return Ok(());
@@ -1060,6 +1064,7 @@ fn active_asr_is_keyless_for_validation(provider: &str) -> bool {
     provider == crate::asr::local::PROVIDER_ID
         || active_foundry_asr_is_supported(provider)
         || active_sherpa_asr_is_supported(provider)
+        || active_apple_speech_asr_is_supported(provider)
 }
 
 fn active_foundry_asr_is_supported(provider: &str) -> bool {
@@ -1080,6 +1085,18 @@ fn active_sherpa_asr_is_supported(provider: &str) -> bool {
         provider == crate::asr::local::sherpa::PROVIDER_ID
     }
     #[cfg(not(target_os = "windows"))]
+    {
+        let _ = provider;
+        false
+    }
+}
+
+fn active_apple_speech_asr_is_supported(provider: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        provider == crate::asr::apple_speech::PROVIDER_ID
+    }
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = provider;
         false
@@ -1410,7 +1427,8 @@ fn is_valid_local_pack_id(s: &str) -> bool {
     if s.is_empty() || s.len() > 128 {
         return false;
     }
-    s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+    s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
 
 // ─────────────────────────── vocab ───────────────────────────
@@ -1764,6 +1782,16 @@ pub fn request_accessibility_permission() -> PermissionStatus {
 }
 
 #[tauri::command]
+pub fn check_speech_recognition_permission() -> PermissionStatus {
+    permissions::check_speech_recognition()
+}
+
+#[tauri::command]
+pub fn request_speech_recognition_permission() -> PermissionStatus {
+    permissions::request_speech_recognition()
+}
+
+#[tauri::command]
 pub fn check_microphone_permission() -> PermissionStatus {
     permissions::check_microphone()
 }
@@ -1773,7 +1801,8 @@ pub fn request_microphone_permission(app: AppHandle) -> PermissionStatus {
     crate::request_microphone_from_foreground(&app)
 }
 
-/// 跳到 macOS 系统设置的指定隐私面板。pane: "accessibility" | "microphone".
+/// 跳到 macOS 系统设置的指定隐私面板。
+/// pane: "accessibility" | "microphone" | "speechRecognition".
 #[tauri::command]
 pub fn open_system_settings(pane: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -1784,6 +1813,9 @@ pub fn open_system_settings(pane: String) -> Result<(), String> {
             }
             "microphone" => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
+            "speechRecognition" => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
             }
             _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
         };
@@ -3075,8 +3107,10 @@ pub async fn marketplace_list(
         let body = resp.text().await.unwrap_or_default();
         return Err(format!("marketplace HTTP {status}: {body}"));
     }
-    let items: Vec<MarketplaceListItem> =
-        resp.json().await.map_err(|e| format!("parse failed: {e}"))?;
+    let items: Vec<MarketplaceListItem> = resp
+        .json()
+        .await
+        .map_err(|e| format!("parse failed: {e}"))?;
     Ok(items)
 }
 
@@ -3403,11 +3437,13 @@ fn get_github_oauth_client_id() -> Result<String, String> {
     if !GITHUB_OAUTH_CLIENT_ID.is_empty() {
         return Ok(GITHUB_OAUTH_CLIENT_ID.to_string());
     }
-    Err("GitHub OAuth 未配置。请去 https://github.com/settings/applications/new 注册一个 OAuth App\
+    Err(
+        "GitHub OAuth 未配置。请去 https://github.com/settings/applications/new 注册一个 OAuth App\
         （必须勾 Enable Device Flow），把 client_id 填到 \
         openless-all/app/src-tauri/src/commands.rs 的 GITHUB_OAUTH_CLIENT_ID 常量，\
         或在启动前设置环境变量 GITHUB_OAUTH_CLIENT_ID=<your_client_id>。"
-        .to_string())
+            .to_string(),
+    )
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -3609,6 +3645,16 @@ mod tests {
             crate::asr::local::PROVIDER_ID,
             &snapshot()
         ));
+        #[cfg(target_os = "macos")]
+        assert!(asr_configured_for_provider(
+            crate::asr::apple_speech::PROVIDER_ID,
+            &snapshot()
+        ));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!asr_configured_for_provider(
+            crate::asr::apple_speech::PROVIDER_ID,
+            &snapshot()
+        ));
         #[cfg(target_os = "windows")]
         assert!(asr_configured_for_provider(
             crate::asr::local::foundry::PROVIDER_ID,
@@ -3653,6 +3699,14 @@ mod tests {
     fn local_asr_providers_skip_external_validation() {
         assert!(active_asr_is_keyless_for_validation(
             crate::asr::local::PROVIDER_ID
+        ));
+        #[cfg(target_os = "macos")]
+        assert!(active_asr_is_keyless_for_validation(
+            crate::asr::apple_speech::PROVIDER_ID
+        ));
+        #[cfg(not(target_os = "macos"))]
+        assert!(!active_asr_is_keyless_for_validation(
+            crate::asr::apple_speech::PROVIDER_ID
         ));
         #[cfg(target_os = "windows")]
         assert!(active_asr_is_keyless_for_validation(
@@ -3901,12 +3955,7 @@ mod tests {
             } {
                 return Err(error);
             }
-            if let Some(error) = self
-                .active_asr_provider_sync_error
-                .lock()
-                .unwrap()
-                .clone()
-            {
+            if let Some(error) = self.active_asr_provider_sync_error.lock().unwrap().clone() {
                 return Err(error);
             }
             Ok(())
@@ -4170,7 +4219,10 @@ mod tests {
             .clone()
             .expect("previous settings remain saved");
         assert_eq!(saved.active_asr_provider, previous.active_asr_provider);
-        assert_eq!(saved.microphone_device_name, previous.microphone_device_name);
+        assert_eq!(
+            saved.microphone_device_name,
+            previous.microphone_device_name
+        );
         assert_eq!(
             writer.active_asr_provider_syncs.lock().unwrap().clone(),
             vec!["whisper".to_string()]
@@ -4211,13 +4263,13 @@ mod tests {
             .clone()
             .expect("previous settings remain saved");
         assert_eq!(saved.active_asr_provider, previous.active_asr_provider);
-        assert_eq!(saved.microphone_device_name, previous.microphone_device_name);
+        assert_eq!(
+            saved.microphone_device_name,
+            previous.microphone_device_name
+        );
         assert_eq!(
             writer.active_asr_provider_syncs.lock().unwrap().clone(),
-            vec![
-                "whisper".to_string(),
-                previous.active_asr_provider.clone()
-            ]
+            vec!["whisper".to_string(), previous.active_asr_provider.clone()]
         );
         assert_eq!(*writer.dictation_refreshes.lock().unwrap(), 0);
         assert_eq!(*writer.combo_refreshes.lock().unwrap(), 0);
@@ -4232,8 +4284,7 @@ mod tests {
         let writer = FakeSettingsWriter::default();
         let previous = UserPreferences::default();
         *writer.saved.lock().unwrap() = Some(previous.clone());
-        *writer.write_settings_errors.lock().unwrap() =
-            vec![Some("save failed".to_string()), None];
+        *writer.write_settings_errors.lock().unwrap() = vec![Some("save failed".to_string()), None];
         *writer.active_asr_provider_sync_errors.lock().unwrap() =
             vec![None, Some("rollback failed".to_string())];
         let prefs = UserPreferences {
@@ -4616,13 +4667,17 @@ mod tests {
         // 长度对但含 `/`：dash 位置错或非 hex 字符都不通过
         assert!(!is_valid_session_id("550e8400-e29b-41d4-a716-44665544/000"));
         assert!(!is_valid_session_id("550e8400_e29b_41d4_a716_446655440000")); // 用 _ 代 -
-        // 非 hex 字符
+                                                                               // 非 hex 字符
         assert!(!is_valid_session_id("550e8400-e29b-41d4-a716-44665544000g"));
         // 长度不对（35 / 37）
         assert!(!is_valid_session_id("550e8400-e29b-41d4-a716-44665544000"));
-        assert!(!is_valid_session_id("550e8400-e29b-41d4-a716-4466554400000"));
+        assert!(!is_valid_session_id(
+            "550e8400-e29b-41d4-a716-4466554400000"
+        ));
         // NUL 字节
-        assert!(!is_valid_session_id("550e8400-e29b-41d4-a716-44665544\x00000"));
+        assert!(!is_valid_session_id(
+            "550e8400-e29b-41d4-a716-44665544\x00000"
+        ));
         // 百分号编码与绝对路径
         assert!(!is_valid_session_id("%2e%2e/recordings/x"));
         assert!(!is_valid_session_id("/Users/attacker/secret.wav"));
@@ -4633,7 +4688,9 @@ mod tests {
         assert!(is_valid_local_pack_id("builtin.light"));
         assert!(is_valid_local_pack_id("builtin.structured"));
         assert!(is_valid_local_pack_id("custom.meeting"));
-        assert!(is_valid_local_pack_id("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(is_valid_local_pack_id(
+            "550e8400-e29b-41d4-a716-446655440000"
+        ));
         assert!(is_valid_local_pack_id("my_pack_v2"));
         assert!(is_valid_local_pack_id("Pack-2026.05"));
     }

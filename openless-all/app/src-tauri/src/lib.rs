@@ -1,4 +1,7 @@
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_imports, unused_variables))]
+#![cfg_attr(
+    target_os = "linux",
+    allow(dead_code, unused_imports, unused_variables)
+)]
 //! OpenLess Tauri backend.
 //!
 //! Modules mirror the original Swift libraries (one purpose per file):
@@ -393,6 +396,8 @@ pub fn run() {
             commands::set_style_enabled,
             commands::check_accessibility_permission,
             commands::request_accessibility_permission,
+            commands::check_speech_recognition_permission,
+            commands::request_speech_recognition_permission,
             commands::check_microphone_permission,
             commands::request_microphone_permission,
             commands::open_system_settings,
@@ -1326,7 +1331,10 @@ pub(crate) fn position_capsule_bottom_center<R: tauri::Runtime>(
             let scale = mon.scale;
             let phys_w = (bounds.width * scale).round() as i32;
             let phys_h = (bounds.height * scale).round() as i32;
-            window.set_size(PhysicalSize::new(phys_w.max(1) as u32, phys_h.max(1) as u32))?;
+            window.set_size(PhysicalSize::new(
+                phys_w.max(1) as u32,
+                phys_h.max(1) as u32,
+            ))?;
 
             let mon_w = mon.right - mon.left;
             let x = mon.left + ((mon_w - phys_w) / 2).max(0);

@@ -5,6 +5,7 @@
 //! `frame.rs` (binary frame codec) and the session lifecycle in
 //! `volcengine.rs`.
 
+pub mod apple_speech;
 pub mod bailian;
 mod frame;
 pub mod local;

@@ -54,6 +54,14 @@ mod platform {
         static kCFBooleanTrue: *const c_void;
     }
 
+    extern "C" {
+        fn ol_apple_speech_authorization_status() -> isize;
+        fn ol_apple_speech_request_authorization(
+            callback: extern "C" fn(*mut c_void, isize),
+            userdata: *mut c_void,
+        );
+    }
+
     #[link(name = "AVFoundation", kind = "framework")]
     extern "C" {
         // 直接拿 AVFoundation 导出的 NSString 静态符号；不用从 Rust 串构造 NSString。
@@ -114,6 +122,48 @@ mod platform {
             return status;
         }
         request_microphone_via_avcapture_device()
+    }
+
+    pub fn check_speech_recognition() -> PermissionStatus {
+        map_speech_authorization_status(unsafe { ol_apple_speech_authorization_status() })
+    }
+
+    pub fn request_speech_recognition() -> PermissionStatus {
+        let (tx, rx) = mpsc::channel();
+        let boxed = Box::new(tx);
+        unsafe {
+            ol_apple_speech_request_authorization(
+                speech_authorization_callback,
+                Box::into_raw(boxed) as *mut c_void,
+            );
+        }
+        match rx.recv_timeout(Duration::from_secs(8)) {
+            Ok(status) => map_speech_authorization_status(status),
+            Err(err) => {
+                log::warn!("[speech] request authorization timeout/error: {err}");
+                check_speech_recognition()
+            }
+        }
+    }
+
+    extern "C" fn speech_authorization_callback(userdata: *mut c_void, status: isize) {
+        if userdata.is_null() {
+            return;
+        }
+        let tx = unsafe { Box::from_raw(userdata as *mut mpsc::Sender<isize>) };
+        let _ = tx.send(status);
+    }
+
+    fn map_speech_authorization_status(status: isize) -> PermissionStatus {
+        match status {
+            // SFSpeechRecognizerAuthorizationStatus
+            // notDetermined=0, denied=1, restricted=2, authorized=3
+            3 => PermissionStatus::Granted,
+            2 => PermissionStatus::Restricted,
+            1 => PermissionStatus::Denied,
+            0 => PermissionStatus::NotDetermined,
+            _ => PermissionStatus::NotDetermined,
+        }
     }
 
     fn check_microphone_via_avaudio_application() -> Option<PermissionStatus> {
@@ -295,6 +345,14 @@ mod platform {
         check_microphone()
     }
 
+    pub fn check_speech_recognition() -> PermissionStatus {
+        PermissionStatus::NotApplicable
+    }
+
+    pub fn request_speech_recognition() -> PermissionStatus {
+        PermissionStatus::NotApplicable
+    }
+
     pub fn windows_microphone_access_explicitly_denied() -> bool {
         #[cfg(target_os = "windows")]
         {
@@ -412,7 +470,8 @@ mod platform {
 }
 
 pub use platform::{
-    check_accessibility, check_microphone, request_accessibility, request_microphone,
+    check_accessibility, check_microphone, check_speech_recognition, request_accessibility,
+    request_microphone, request_speech_recognition,
 };
 
 #[cfg(target_os = "windows")]

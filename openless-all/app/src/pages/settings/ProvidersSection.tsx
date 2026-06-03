@@ -142,6 +142,7 @@ const ASR_PRESETS: ReadonlyArray<{ id: AsrPresetId; nameKey: string; baseUrl: st
   { id: 'zhipu',        nameKey: 'asrZhipu',        baseUrl: 'https://open.bigmodel.cn/api/paas/v4',           model: 'glm-asr-2512'                },
   { id: 'groq',         nameKey: 'asrGroq',         baseUrl: 'https://api.groq.com/openai/v1',                 model: 'whisper-large-v3-turbo'      },
   { id: 'whisper',      nameKey: 'asrWhisper',      baseUrl: 'https://api.openai.com/v1',                      model: 'whisper-1'                   },
+  { id: 'apple-speech-local', nameKey: 'asrAppleSpeechLocal', baseUrl: '',                                    model: ''                              },
   { id: 'foundry-local-whisper', nameKey: 'asrFoundryLocalWhisper', baseUrl: '',                              model: ''                              },
   // 本地引擎（Foundry / sherpa-onnx / Qwen3）：无 baseUrl/model 配置，
   // 模型在「高级 → 本地模型」里下载与切换。
@@ -171,7 +172,8 @@ export function ProvidersSection() {
   // 主 ASR 下拉只列云端选项；本地推理（local-qwen3 / foundry-local-whisper /
   // sherpa-onnx-local）移到「高级 → 本地模型」，防止新手误开 CPU 推理。
   const visibleAsrPresets = ASR_PRESETS.filter(
-    p => p.id !== 'foundry-local-whisper'
+    p => p.id !== 'apple-speech-local'
+      && p.id !== 'foundry-local-whisper'
       && p.id !== 'local-qwen3'
       && p.id !== 'sherpa-onnx-local',
   );
@@ -360,6 +362,7 @@ export function ProvidersSection() {
         <SettingRow label={t('settings.providers.providerLabel')}>
           {(() => {
             const isLocked =
+              committedAsrProvider === 'apple-speech-local' ||
               committedAsrProvider === 'local-qwen3' ||
               committedAsrProvider === 'foundry-local-whisper' ||
               committedAsrProvider === 'sherpa-onnx-local';
@@ -370,7 +373,9 @@ export function ProvidersSection() {
               isLocked && !visibleAsrPresets.some(p => p.id === committedAsrProvider)
                 ? committedAsrProvider
                 : null;
-            const anomalousNameKey = anomalousLocal === 'local-qwen3'
+            const anomalousNameKey = anomalousLocal === 'apple-speech-local'
+              ? 'asrAppleSpeechLocal'
+              : anomalousLocal === 'local-qwen3'
               ? 'asrLocalQwen3'
               : anomalousLocal === 'foundry-local-whisper'
                 ? 'asrFoundryLocalWhisper'
@@ -434,7 +439,7 @@ export function ProvidersSection() {
               {t('settings.providers.volcengineMappingNote')}
             </div>
           </>
-        ) : committedAsrProvider === 'local-qwen3' || committedAsrProvider === 'foundry-local-whisper' || committedAsrProvider === 'sherpa-onnx-local' ? (
+        ) : committedAsrProvider === 'apple-speech-local' || committedAsrProvider === 'local-qwen3' || committedAsrProvider === 'foundry-local-whisper' || committedAsrProvider === 'sherpa-onnx-local' ? (
           // 用户已经在用本地 ASR——dropdown 行的 asrProviderTakenOver 已经把
           // "在高级中切换或禁用"讲清楚了，body 不再重复。
           // 模型管理 UI 唯一入口在「高级 → 本地模型」里的 <LocalAsr embedded />。

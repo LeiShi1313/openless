@@ -1019,6 +1019,22 @@ export function requestAccessibilityPermission(): Promise<PermissionStatus> {
     )
 }
 
+export function checkSpeechRecognitionPermission(): Promise<PermissionStatus> {
+    return invokeOrMock(
+        "check_speech_recognition_permission",
+        undefined,
+        () => "granted" as const,
+    )
+}
+
+export function requestSpeechRecognitionPermission(): Promise<PermissionStatus> {
+    return invokeOrMock(
+        "request_speech_recognition_permission",
+        undefined,
+        () => "granted" as const,
+    )
+}
+
 export function checkMicrophonePermission(): Promise<PermissionStatus> {
     return invokeOrMock(
         "check_microphone_permission",
@@ -1036,7 +1052,7 @@ export function requestMicrophonePermission(): Promise<PermissionStatus> {
 }
 
 export function openSystemSettings(
-    pane: "accessibility" | "microphone",
+    pane: "accessibility" | "microphone" | "speechRecognition",
 ): Promise<void> {
     return invokeOrMock("open_system_settings", { pane }, () => undefined)
 }
